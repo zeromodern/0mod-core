@@ -4,30 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Document Converter - 0mod</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'Menlo', 'Monaco', 'Courier New', 'monospace'],
-                    },
-                    colors: {
-                        brand: {
-                            black: '#0f172a',
-                            gray: '#f8fafc',
-                            accent: '#10b981',
-                        }
-                    },
-                    boxShadow: {
-                        'soft': '0 4px 20px -2px rgba(0, 0, 0, 0.05)',
-                    }
-                }
-            }
-        }
-    </script>
     <link rel="stylesheet" href="../shared/base.css">
     <meta name="description" content="Free offline tool to convert between Markdown, PDF, and HTML securely in your browser.">
     <!-- Scripts for conversion (Local Vendored with 100% Offline Capability) -->
@@ -85,8 +61,40 @@
             outputBlobUrl: null,
             pdfFile: null,
             previewTab: 'raw', // 'raw' | 'preview'
-            stats: null
+            stats: null,
+            error: null
         };
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function sanitizeHtml(html) {
+            if (!html) return '';
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(html, 'text/html');
+            const blockedTags = doc.querySelectorAll('script, iframe, object, embed, style, link, meta, base, form');
+            blockedTags.forEach(el => el.remove());
+            const all = doc.querySelectorAll('*');
+            for (const el of all) {
+                for (const attr of Array.from(el.attributes)) {
+                    const name = attr.name.toLowerCase();
+                    const val = (attr.value || '').trim().toLowerCase();
+                    if (name.startsWith('on')) {
+                        el.removeAttribute(attr.name);
+                    } else if ((name === 'href' || name === 'src' || name === 'xlink:href' || name === 'formaction') &&
+                        (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html'))) {
+                        el.removeAttribute(attr.name);
+                    }
+                }
+            }
+            return doc.body.innerHTML;
+        }
 
         function escapePipe(str) {
             return (str || '').replace(/\|/g, '\\|').trim();
@@ -153,7 +161,7 @@
                 const enrichedItems = rawItems.map(it => {
                     const x = it.transform[4];
                     const y = it.transform[5];
-                    const h = Math.abs(it.transform[3]) || Math.abs(it.transform[0]) || itemHeight(it, bodyHeight);
+                    const h = Math.abs(it.transform[3]) || Math.abs(it.transform[0]) || it.height || bodyHeight;
                     const w = it.width || (it.str.length * h * 0.55);
                     const fontStyle = (textContent.styles && textContent.styles[it.fontName]) || {};
                     const font = ((fontStyle.fontFamily || '') + ' ' + (it.fontName || '')).toLowerCase();
@@ -181,10 +189,6 @@
                         linkUrl
                     };
                 });
-
-                function itemHeight(it, defaultH) {
-                    return Math.abs(it.transform[3]) || Math.abs(it.transform[0]) || it.height || defaultH;
-                }
 
                 // Group items into horizontal lines based on y-coordinate tolerance
                 const lines = [];
@@ -584,6 +588,7 @@
             state.outputHtml = '';
             state.outputMarkdown = '';
             state.stats = null;
+            state.error = null;
             render();
 
             try {
@@ -591,10 +596,13 @@
                     if (!state.pdfFile) throw new Error("Please select a PDF file to convert.");
                     
                     const result = await extractStructuredMarkdown(state.pdfFile);
+                    if (!result.markdown || !result.markdown.trim()) {
+                        throw new Error("No extractable text found in this PDF. It may be a scanned or image-only PDF (OCR is not yet supported).");
+                    }
                     state.outputMarkdown = result.markdown;
                     state.outputFileName = (state.pdfFile.name.replace(/\.[^/.]+$/, '') || 'document') + '.md';
                     state.outputBlobUrl = URL.createObjectURL(new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' }));
-                    state.outputHtml = marked.parse(result.markdown);
+                    state.outputHtml = sanitizeHtml(marked.parse(result.markdown));
                     state.stats = { pages: result.pages, words: result.words };
 
                 } else if (state.mode === 'md-to-pdf') {
@@ -606,7 +614,7 @@
                 } else if (state.mode === 'md-to-html') {
                     if (!state.inputText.trim()) throw new Error("Please enter some Markdown text.");
                     const html = marked.parse(state.inputText);
-                    state.outputHtml = html;
+                    state.outputHtml = sanitizeHtml(html);
                     state.outputFileName = 'converted.html';
                     state.outputBlobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
 
@@ -617,10 +625,10 @@
                     state.outputMarkdown = md;
                     state.outputFileName = 'converted.md';
                     state.outputBlobUrl = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
-                    state.outputHtml = marked.parse(md);
+                    state.outputHtml = sanitizeHtml(marked.parse(md));
                 }
             } catch (err) {
-                alert('Conversion Error: ' + err.message);
+                state.error = err.message || 'Conversion failed.';
                 console.error(err);
             }
 
@@ -631,15 +639,24 @@
         window.copyOutputMarkdown = (btn) => {
             const text = state.outputMarkdown || state.outputHtml;
             if (!text) return;
-            navigator.clipboard.writeText(text).then(() => {
-                if (btn) {
-                    const original = btn.innerHTML;
-                    btn.innerHTML = `<span class="text-emerald-500 font-bold">✓ Copied!</span>`;
-                    setTimeout(() => { btn.innerHTML = original; }, 2000);
-                } else {
-                    alert('Copied to clipboard!');
-                }
-            });
+            if (window.track0modToolUsage) window.track0modToolUsage();
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => {
+                    if (btn) {
+                        const original = btn.innerHTML;
+                        btn.innerHTML = `<span class="text-emerald-500 font-bold">✓ Copied!</span>`;
+                        setTimeout(() => { btn.innerHTML = original; }, 2000);
+                    } else {
+                        alert('Copied to clipboard!');
+                    }
+                }).catch(() => {
+                    state.error = 'Failed to copy to clipboard. Please select the output and copy manually.';
+                    render();
+                });
+            } else {
+                state.error = 'Clipboard API unavailable. Please select the output and copy manually.';
+                render();
+            }
         };
 
         window.resetConverter = () => {
@@ -652,6 +669,7 @@
             state.pdfFile = null;
             state.inputText = '';
             state.stats = null;
+            state.error = null;
             render();
         };
 
@@ -670,6 +688,12 @@
 
             let html = `
                 <div class="space-y-6">
+                    ${state.error ? `
+                        <div class="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl p-4 text-sm text-red-800 dark:text-red-200 flex items-center justify-between gap-3" role="alert">
+                            <span>${escapeHtml(state.error)}</span>
+                            <button onclick="state.error = null; render();" class="text-red-600 dark:text-red-300 hover:underline text-xs font-bold shrink-0">Dismiss</button>
+                        </div>
+                    ` : ''}
                     <!-- Conversion Direction Selector -->
                     <div class="bg-slate-100/80 dark:bg-slate-900/80 p-3 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
                         <label class="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-2">Conversion Direction</label>
@@ -691,7 +715,7 @@
             // Input Section (hide file selector once output is ready in pdf-to-md to focus on results)
             if (isPdfInput && !hasMarkdownOutput) {
                 html += `
-                    <div class="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-400 rounded-2xl p-8 sm:p-12 text-center transition-all duration-200 cursor-pointer bg-slate-50/80 dark:bg-slate-950/60 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/20 group" id="drop-zone">
+                    <div ondragenter="event.preventDefault()" ondragover="event.preventDefault()" ondrop="window.handleFileDrop(event)" class="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-400 rounded-2xl p-8 sm:p-12 text-center transition-all duration-200 cursor-pointer bg-slate-50/80 dark:bg-slate-950/60 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/20 group" id="drop-zone">
                         <input type="file" id="file-input" accept="application/pdf" class="hidden" onchange="window.handleFileSelect(event)">
                         <label for="file-input" class="cursor-pointer block">
                             <div class="p-4 w-16 h-16 mx-auto bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xs mb-4 group-hover:scale-105 group-hover:border-emerald-500/50 group-hover:text-emerald-500 transition-all text-slate-500 dark:text-slate-400 flex items-center justify-center">
@@ -701,7 +725,7 @@
                                 <span class="text-emerald-600 dark:text-emerald-400 group-hover:underline">Click to select PDF</span> or drag & drop file
                             </p>
                             <p class="text-xs text-slate-500 dark:text-slate-400 mt-2 font-medium">
-                                ${state.pdfFile ? `Selected: <span class="text-emerald-600 dark:text-emerald-400 font-bold">${state.pdfFile.name} (${(state.pdfFile.size / 1024 / 1024).toFixed(2)} MB)</span>` : '100% In-Browser • Files up to 100MB • Zero Cloud Uploads'}
+                                ${state.pdfFile ? `Selected: <span class="text-emerald-600 dark:text-emerald-400 font-bold">${escapeHtml(state.pdfFile.name)} (${(state.pdfFile.size / 1024 / 1024).toFixed(2)} MB)</span>` : '100% In-Browser • Files up to 100MB • Zero Cloud Uploads'}
                             </p>
                         </label>
                     </div>
@@ -758,7 +782,7 @@
                                 </div>
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
-                                <a href="${state.outputBlobUrl}" download="${state.outputFileName}" class="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm rounded-xl shadow-xs transition-colors">
+                                <a href="${state.outputBlobUrl}" download="${escapeHtml(state.outputFileName)}" class="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm rounded-xl shadow-xs transition-colors">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
                                     Download .md
                                 </a>
@@ -785,7 +809,7 @@
                         <!-- Tab contents -->
                         ${state.previewTab === 'raw' ? `
                             <div class="relative">
-                                <textarea readonly class="w-full h-80 rounded-xl bg-white dark:bg-slate-950 font-mono text-xs sm:text-sm p-4 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 leading-relaxed shadow-inner" id="output-markdown">${state.outputMarkdown}</textarea>
+                                <textarea readonly class="w-full h-80 rounded-xl bg-white dark:bg-slate-950 font-mono text-xs sm:text-sm p-4 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 leading-relaxed shadow-inner" id="output-markdown">${escapeHtml(state.outputMarkdown)}</textarea>
                             </div>
                         ` : `
                             <div id="preview-output" class="bg-white dark:bg-slate-950 p-6 rounded-xl border border-slate-300 dark:border-slate-700 max-h-96 overflow-y-auto prose dark:prose-invert max-w-none text-sm shadow-inner">
@@ -850,6 +874,26 @@
             const btn = document.querySelector('button[onclick="window.handleAction()"]');
             if (btn && !state.isProcessing) {
                 btn.disabled = !state.inputText.trim();
+            }
+        };
+        window.handleFileDrop = (e) => {
+            e.preventDefault();
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+                const f = e.dataTransfer.files[0];
+                const isPdf = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+                if (!isPdf) {
+                    state.error = 'Please drop a valid .pdf file.';
+                    render();
+                    return;
+                }
+                if (f.size > 100 * 1024 * 1024) {
+                    state.error = 'File exceeds the 100MB limit.';
+                    render();
+                    return;
+                }
+                state.error = null;
+                state.pdfFile = f;
+                render();
             }
         };
         window.handleFileSelect = (e) => { 

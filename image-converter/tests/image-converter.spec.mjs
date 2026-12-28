@@ -88,13 +88,12 @@ export async function runFunctionalTest(page) {
         await expect(downloadBtn).toBeVisible();
       });
 
-      allPassed &= await runner.runTest('remove exif checkbox', async (page, helper, reporter) => {
+      allPassed &= await runner.runTest('metadata automatically stripped notice and no broken gif output', async (page, helper, reporter) => {
         await page.goto('/image-converter/');
-        // Checkbox is inside a label with text "Remove Metadata (EXIF)"
-        const checkbox = page.getByLabel('Remove Metadata (EXIF)');
-        await expect(checkbox).toBeVisible();
-        await expect(checkbox).toBeChecked();
-        await expect(checkbox).toBeEnabled();
+        await expect(page.locator('text=Metadata (EXIF, GPS coordinates, device info, and timestamps) is automatically stripped')).toBeVisible();
+        // Broken GIF output option (browsers emit PNG bytes) should be removed
+        const gifOption = page.locator('#output-format option[value="image/gif"]');
+        await expect(gifOption).toHaveCount(0);
       });
 
       allPassed &= await runner.runTest('clear all button', async (page, helper, reporter) => {
