@@ -3,23 +3,30 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 [![Tests](https://github.com/zeromodern/0mod-core/actions/workflows/test.yml/badge.svg)](https://github.com/zeromodern/0mod-core/actions/workflows/test.yml)
 
-**Zero Server. Pure Utility.**
+**Zero Server. Zero Uploads. Pure Browser Utility.**
 
-The open-source engine behind [0mod.com](https://0mod.com).
+Open-source client-side file tools powering [0mod.com](https://0mod.com). Every conversion runs locally in your browser — your files never touch a server.
 
-- **Live Tools**: [0mod.com](https://0mod.com)
-- **Consulting & Support**: [Zero Modern](https://zeromodern.com)
+- **Try them live:** [0mod.com](https://0mod.com)
+- **Built by:** [Zero Modern](https://zeromodern.com)
 
-## Usage (Simple)
+## Included Tools
 
-You can use these tools directly without any installation:
+| Tool | Live | Source |
+|---|---|---|
+| **PDF Merge** — Combine & reorder PDFs locally | [0mod.com/pdf-merge](https://0mod.com/pdf-merge) | [`pdf-merge/`](./pdf-merge/) |
+| **Image Converter** — Convert JPG, PNG, WebP, TIFF & images-to-PDF | [0mod.com/jpeg-to-pdf](https://0mod.com/jpeg-to-pdf) | [`image-converter/`](./image-converter/) |
+| **Doc Converter** — PDF & Markdown conversion | [0mod.com/pdf-to-md](https://0mod.com/pdf-to-md) | [`doc-converter/`](./doc-converter/) |
+| **JSON ↔ CSV** — Convert & preview structured data | [0mod.com](https://0mod.com) | [`json-to-csv/`](./json-to-csv/) |
 
-1.  **Open in Browser**: Just open the `index.html` file in any app folder (e.g., `apps/pdf-merge/index.html`) in your browser.
-2.  **Local Server**: Run `./dev.sh` (Mac/Linux) or `dev.bat` (Windows) to start a local server at `http://localhost:8000`.
+## Run It Yourself (Simple)
 
-## Advanced (Developers)
+No install, no account, no server required:
 
-For contributors or running the test suite:
+1. **Open directly:** Open any tool's `index.html` (e.g., `pdf-merge/index.html`) in your browser.
+2. **Local server:** Run `./dev.sh` (macOS/Linux) or `dev.bat` (Windows) to serve locally at `http://localhost:8000`.
+
+## Developers
 
 ```bash
 # Install dependencies
@@ -32,25 +39,15 @@ npm run dev
 npm test
 ```
 
-## Philosophy
+## Why "Zero Server"?
 
-We believe in **"Zero Server"** architecture.
-
-* **Privacy First:** All logic runs client-side. No data is sent to the cloud.
-* **Remixable:** The source code is clean, single-file HTML/JS. No obfuscation.
-* **Offline:** These tools work without an internet connection.
-
-## "Open Core" Architecture
-
-This repository (`0mod-core`) contains the raw tool logic.
-
-* **Standalone:** Each tool in `/apps` is a fully functional HTML file. You can download it, disconnect your internet, and it will work.
-* **No Build Step:** We use Tailwind CSS via CDN in development so you can open files directly in your browser to test them.
-* **Production:** The hosted version on 0mod.com uses a private build pipeline to inject our branding, ads, and offline CSS caching, but the *logic* you see here is exactly what runs in production.
+- **Privacy by architecture:** Verify in DevTools → Network tab — zero file uploads leave your machine.
+- **Readable & remixable:** Plain HTML/JS with locally vendored libraries in `shared/vendor/`. No obfuscation, no tracker beacons in this repo.
+- **Offline-ready:** Download it, disconnect Wi-Fi, and the tools still run.
 
 ## Contributing
 
-Please see [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
 
 ## License
 
