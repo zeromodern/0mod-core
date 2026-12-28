@@ -201,7 +201,7 @@ const DownloadSection = ({
         <div class="w-full sm:w-auto flex-shrink-0">
           ${Button({
             text: disabled ? 'Processing...' : `Download ${size ? `<span class="opacity-80 text-xs ml-1 font-mono">(${size})</span>` : ''}`,
-            onClick: onDownload,
+            onClick: `${onDownload || ''}; if(window.track0modToolUsage) window.track0modToolUsage();`,
             variant: 'primary',
             className: 'w-full sm:w-auto h-[44px] flex items-center justify-center px-6',
             disabled: disabled
@@ -293,6 +293,7 @@ const openSettings = () => {
     clearBtn.addEventListener('click', () => {
       if (confirm('Are you sure you want to clear all local data? This cannot be undone.')) {
         localStorage.clear();
+        if (window.caches) { caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).catch(() => {}); }
         window.location.reload();
       }
     });

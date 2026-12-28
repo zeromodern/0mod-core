@@ -4,29 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JSON to CSV Converter - 0mod</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-                    },
-                    colors: {
-                        brand: {
-                            black: '#0f172a',
-                            gray: '#f8fafc',
-                            accent: '#10b981',
-                        }
-                    },
-                    boxShadow: {
-                        'soft': '0 4px 20px -2px rgba(0, 0, 0, 0.05)',
-                    }
-                }
-            }
-        }
-    </script>
     <link rel="stylesheet" href="../shared/base.css">
     <meta name="description" content="Convert JSON data to CSV format instantly in your browser. 100% private, offline-capable, with zero server uploads.">
 </head>
@@ -110,6 +87,16 @@
             }
         ];
 
+        // HTML escaping helper to prevent XSS
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // Flatten nested object helper
         function flattenObject(obj, prefix = '') {
             return Object.keys(obj).reduce((acc, k) => {
@@ -184,43 +171,30 @@
 
         // Process CSV -> JSON
         function processCsvToJson(csvText, delimiter = ',') {
-            const lines = csvText.trim().split(/\r?\n/);
-            if (lines.length < 2) {
+            const parseCsv = (text) => {
+                const records = []; let record = []; let current = ''; let inQuotes = false;
+                for (let i = 0; i < text.length; i++) {
+                    const char = text[i]; const nextChar = text[i + 1];
+                    if (char === '"') {
+                        if (inQuotes && nextChar === '"') { current += '"'; i++; }
+                        else inQuotes = !inQuotes;
+                    } else if (char === delimiter && !inQuotes) { record.push(current); current = ''; }
+                    else if ((char === '\n' || char === '\r') && !inQuotes) {
+                        if (char === '\r' && nextChar === '\n') i++;
+                        record.push(current); current = ''; records.push(record); record = [];
+                    } else current += char;
+                }
+                if (current !== '' || record.length) { record.push(current); records.push(record); }
+                return records.filter(r => !(r.length === 1 && r[0].trim() === ''));
+            };
+            const parsedRecords = parseCsv(csvText);
+            if (parsedRecords.length < 2) {
                 throw new Error("CSV input must contain at least a header row and one data row.");
             }
-
-            const parseCsvLine = (line) => {
-                const values = [];
-                let current = '';
-                let inQuotes = false;
-                for (let i = 0; i < line.length; i++) {
-                    const char = line[i];
-                    const nextChar = line[i + 1];
-                    if (char === '"') {
-                        if (inQuotes && nextChar === '"') {
-                            current += '"';
-                            i++;
-                        } else {
-                            inQuotes = !inQuotes;
-                        }
-                    } else if (char === delimiter && !inQuotes) {
-                        values.push(current.trim());
-                        current = '';
-                    } else {
-                        current += char;
-                    }
-                }
-                values.push(current.trim());
-                return values;
-            };
-
-            const headers = parseCsvLine(lines[0]);
-            const rows = [];
-            const resultObjects = [];
-
-            for (let i = 1; i < lines.length; i++) {
-                if (!lines[i].trim()) continue;
-                const values = parseCsvLine(lines[i]);
+            const headers = parsedRecords[0];
+            const rows = []; const resultObjects = [];
+            for (let i = 1; i < parsedRecords.length; i++) {
+                const values = parsedRecords[i];
                 const obj = {};
                 const rowData = [];
                 for (let j = 0; j < headers.length; j++) {
@@ -288,10 +262,15 @@
             const reader = new FileReader();
             reader.onload = (e) => {
                 const content = e.target.result;
+                const lowerName = file.name.toLowerCase();
                 state.loadedFileName = file.name;
-                state.filename = file.name.split('.').slice(0, -1).join('.') + '-converted';
+                const baseName = file.name.includes('.') ? file.name.split('.').slice(0, -1).join('.') : file.name;
+                state.filename = (baseName || 'converted') + '-converted';
 
-                if (file.name.endsWith('.csv') || file.name.endsWith('.tsv') || state.mode === 'csv-to-json') {
+                if (lowerName.endsWith('.json')) {
+                    state.jsonInput = content;
+                    state.mode = 'json-to-csv';
+                } else if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv') || state.mode === 'csv-to-json') {
                     state.csvInput = content;
                     state.mode = 'csv-to-json';
                 } else {
@@ -305,8 +284,13 @@
 
         function handleCopy() {
             const textToCopy = state.mode === 'json-to-csv' ? state.csvOutput : state.jsonOutput;
-            navigator.clipboard.writeText(textToCopy);
-            alert('Copied to clipboard!');
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(textToCopy)
+                    .then(() => alert('Copied to clipboard!'))
+                    .catch(() => alert('Failed to copy. Please select the output and copy manually.'));
+            } else {
+                alert('Clipboard API unavailable. Please select the output and copy manually.');
+            }
         }
 
         function handleDownload() {
@@ -316,6 +300,7 @@
             const ext = isCsv ? '.csv' : '.json';
 
             const blob = new Blob([content], { type: mimeType });
+            if (window.track0modToolUsage) window.track0modToolUsage();
             const link = document.createElement("a");
             const url = URL.createObjectURL(blob);
             link.setAttribute("href", url);
@@ -324,6 +309,7 @@
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
 
         function handleClear() {
@@ -383,7 +369,7 @@
                     <label for="file-input" class="cursor-pointer block">
                         <div class="text-3xl mb-2">📁</div>
                         <p class="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                            ${state.loadedFileName ? `Loaded: <span class="text-emerald-600 dark:text-emerald-400 font-bold">${state.loadedFileName}</span>` : 'Drop JSON or CSV file here, or click to browse'}
+                            ${state.loadedFileName ? `Loaded: <span class="text-emerald-600 dark:text-emerald-400 font-bold">${escapeHtml(state.loadedFileName)}</span>` : 'Drop JSON or CSV file here, or click to browse'}
                         </p>
                         <p class="text-xs text-slate-400 mt-1">Supports .json, .csv, .tsv up to 50MB</p>
                     </label>
@@ -443,14 +429,14 @@
                             <thead class="sticky top-0 z-10">
                                 <tr>
                                     ${state.tableData.headers.map(h =>
-                                        `<th class="px-6 py-3 text-left text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 whitespace-nowrap">${h}</th>`
+                                        `<th class="px-6 py-3 text-left text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 whitespace-nowrap">${escapeHtml(h)}</th>`
                                     ).join('')}
                                 </tr>
                             </thead>
                             <tbody class="bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
                                 ${paginatedRows.map(row =>
                                     `<tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                                        ${row.map(cell => `<td class="px-6 py-3.5 whitespace-nowrap text-sm text-slate-800 dark:text-slate-200 max-w-xs truncate" title="${String(cell).replace(/"/g, '&quot;')}">${cell !== null && cell !== undefined ? cell : ''}</td>`).join('')}
+                                        ${row.map(cell => `<td class="px-6 py-3.5 whitespace-nowrap text-sm text-slate-800 dark:text-slate-200 max-w-xs truncate" title="${escapeHtml(cell)}">${cell !== null && cell !== undefined ? escapeHtml(cell) : ''}</td>`).join('')}
                                     </tr>`
                                 ).join('')}
                             </tbody>

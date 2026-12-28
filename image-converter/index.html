@@ -4,33 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Image Converter - 0mod</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <script src="../shared/vendor/utif.js"></script>
     <script src="../shared/vendor/jspdf.umd.min.js"></script>
     <script src="../shared/vendor/jszip.min.js"></script>
     <script src="../shared/vendor/sortable.min.js"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-                    },
-                    colors: {
-                        brand: {
-                            black: '#0f172a',
-                            gray: '#f8fafc',
-                            accent: '#10b981',
-                        }
-                    },
-                    boxShadow: {
-                        'soft': '0 4px 20px -2px rgba(0, 0, 0, 0.05)',
-                    }
-                }
-            }
-        }
-    </script>
     <link rel="stylesheet" href="../shared/base.css">
     <meta name="description" content="Convert images between different formats instantly in your browser.">
 </head>
@@ -91,6 +68,48 @@
 
         // Utils
         const generateId = () => Math.random().toString(36).substr(2, 9);
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function isTiffFile(file) {
+            if (!file) return false;
+            const ext = (file.name || '').split('.').pop().toLowerCase();
+            return file.type === 'image/tiff' || ext === 'tif' || ext === 'tiff';
+        }
+
+        async function decodeTiffToBlob(file) {
+            if (!window.UTIF) {
+                throw new Error('TIFF decoder (UTIF) is not loaded.');
+            }
+            const buffer = await file.arrayBuffer();
+            const ifds = UTIF.decode(buffer);
+            if (!ifds || ifds.length === 0) {
+                throw new Error('Invalid or empty TIFF file.');
+            }
+            UTIF.decodeImage(buffer, ifds[0]);
+            const rgba = UTIF.toRGBA8(ifds[0]);
+            const width = ifds[0].width;
+            const height = ifds[0].height;
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            const imgData = new ImageData(new Uint8ClampedArray(rgba), width, height);
+            ctx.putImageData(imgData, 0, 0);
+            return await new Promise((resolve, reject) => {
+                canvas.toBlob(blob => {
+                    if (blob) resolve(blob);
+                    else reject(new Error('Failed to decode TIFF to canvas blob.'));
+                }, 'image/png');
+            });
+        }
 
         async function traverseFileTree(item, path = '') {
             return new Promise((resolve) => {
@@ -208,6 +227,7 @@
         // Logic
         async function handleFileSelect(event) {
             const newFiles = Array.from(event.target.files || []);
+            event.target.value = '';
             if (newFiles.length === 0) return;
             await addFiles(newFiles);
         }
@@ -231,28 +251,33 @@
 
                 // Pre-process for preview
                 try {
-                    const mimeType = file.type;
-                    const extension = file.name.split('.').pop().toLowerCase();
+                    if (isTiffFile(file)) {
+                        // Decode TIFF via vendored UTIF.js into a PNG blob
+                        fileObj.sourceBlob = await decodeTiffToBlob(file);
+                    } else {
+                        // Native WebAPI Handling
+                        fileObj.sourceBlob = file;
+                    }
 
-                    // Native WebAPI Handling
-                    fileObj.sourceBlob = file;
-
-                    // Try to generate thumbnail to verify browser support
+                    // Native decode support check only: load once, then revoke
+                    // the object URL immediately (no retained thumbnail URL).
                     await new Promise((resolve, reject) => {
                         const img = new Image();
-                        img.onload = () => resolve();
-                        img.onerror = () => reject(new Error('Format not supported'));
-                        img.src = URL.createObjectURL(fileObj.sourceBlob);
+                        const url = URL.createObjectURL(fileObj.sourceBlob);
+                        img.onload = () => { URL.revokeObjectURL(url); resolve(); };
+                        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Format not supported')); };
+                        img.src = url;
                     });
-                    
-                    fileObj.thumbnail = URL.createObjectURL(fileObj.sourceBlob);
+                    fileObj.thumbnail = null;
 
                 } catch (err) {
                     console.error('Error processing file preview:', err);
                     fileObj.status = 'error';
-                    // Specific messaging for HEIC failures
+                    // Specific messaging for HEIC / TIFF failures
                     if (file.name.toLowerCase().endsWith('.heic') || file.type === 'image/heic') {
                          fileObj.errorMessage = "Browser cannot read this HEIC file.";
+                    } else if (isTiffFile(file)) {
+                         fileObj.errorMessage = err.message || "Failed to decode TIFF file.";
                     } else {
                          fileObj.errorMessage = "Format not supported.";
                     }
@@ -347,6 +372,7 @@
                     });
                     
                     let firstPage = true;
+                    let addedPages = 0;
 
                     for (let i = 0; i < files.length; i++) {
                         const file = files[i];
@@ -357,43 +383,55 @@
                         file.status = 'converting';
                         render();
 
-                        const result = await convertImage(file.sourceBlob, 'application/pdf', scale, quality);
-                        
-                        const pxToMm = 0.264583;
-                        let w, h;
-                        let pw, ph;
-                        
-                        if (pdfPageSize === 'original') {
-                            w = result.width * pxToMm;
-                            h = result.height * pxToMm;
-                            pw = w;
-                            ph = h;
-                            if (!firstPage) doc.addPage([pw, ph]);
-                            else {
-                                doc.deletePage(1);
-                                doc.addPage([pw, ph]);
+                        try {
+                            const result = await convertImage(file.sourceBlob, 'application/pdf', scale, quality);
+                            
+                            const pxToMm = 0.264583;
+                            let w, h;
+                            let pw, ph;
+                            
+                            if (pdfPageSize === 'original') {
+                                w = result.width * pxToMm;
+                                h = result.height * pxToMm;
+                                pw = w;
+                                ph = h;
+                                if (!firstPage) doc.addPage([pw, ph]);
+                                else {
+                                    doc.deletePage(1);
+                                    doc.addPage([pw, ph]);
+                                }
+                            } else {
+                                pw = doc.internal.pageSize.getWidth();
+                                ph = doc.internal.pageSize.getHeight();
+                                const imgProps = doc.getImageProperties(result.canvas);
+                                const ratio = Math.min(pw / imgProps.width, ph / imgProps.height);
+                                w = imgProps.width * ratio;
+                                h = imgProps.height * ratio;
+                                if (!firstPage) doc.addPage();
                             }
-                        } else {
-                            pw = doc.internal.pageSize.getWidth();
-                            ph = doc.internal.pageSize.getHeight();
-                            const imgProps = doc.getImageProperties(result.canvas);
-                            const ratio = Math.min(pw / imgProps.width, ph / imgProps.height);
-                            w = imgProps.width * ratio;
-                            h = imgProps.height * ratio;
-                            if (!firstPage) doc.addPage();
+
+                            const x = (pw - w) / 2;
+                            const y = (ph - h) / 2;
+
+                            doc.addImage(result.canvas, 'JPEG', x, y, w, h);
+                            
+                            file.status = 'done';
+                            firstPage = false;
+                            addedPages++;
+                        } catch (fileErr) {
+                            console.error('Failed to add image to PDF:', file.name, fileErr);
+                            file.status = 'error';
+                            file.errorMessage = fileErr.message || 'Conversion failed.';
                         }
-
-                        const x = (pw - w) / 2;
-                        const y = (ph - h) / 2;
-
-                        doc.addImage(result.canvas, 'JPEG', x, y, w, h);
-                        
-                        file.status = 'done';
-                        firstPage = false;
                     }
 
-                    const pdfBlob = doc.output('blob');
-                    window.mergedPdfBlob = pdfBlob;
+                    if (addedPages > 0) {
+                        const pdfBlob = doc.output('blob');
+                        window.mergedPdfBlob = pdfBlob;
+                    } else {
+                        window.mergedPdfBlob = null;
+                        alert('No images could be converted to PDF.');
+                    }
                     
                 } catch (err) {
                     console.error('PDF Conversion failed:', err);
@@ -433,6 +471,7 @@
         }
 
         function handleDownload() {
+            if (window.track0modToolUsage) window.track0modToolUsage();
             const filename = downloadFilename || 'download';
             const getExt = (fmt) => {
                 const map = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/bmp': 'bmp', 'image/gif': 'gif', 'application/pdf': 'pdf' };
@@ -447,7 +486,7 @@
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                URL.revokeObjectURL(url);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
                 return;
             }
 
@@ -464,7 +503,7 @@
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                URL.revokeObjectURL(url);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
             } else {
                 // Zip
                 const zip = new JSZip();
@@ -482,7 +521,7 @@
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
                 });
             }
         }
@@ -524,7 +563,6 @@
                 { value: 'image/webp', label: 'WEBP' },
                 { value: 'image/heic', label: heicWriteSupported ? 'HEIC' : 'HEIC (Not Supported)', disabled: !heicWriteSupported },
                 { value: 'image/bmp', label: 'BMP' },
-                { value: 'image/gif', label: 'GIF' },
                 { value: 'application/pdf', label: 'PDF' }
             ];
 
@@ -621,12 +659,8 @@
                 </div>
                 
                 <div class="flex flex-wrap gap-4 mb-6 items-center">
-                    <div>
-                        <label class="flex items-center space-x-2.5 cursor-pointer">
-                            <input type="checkbox" ${scrubMetadata ? 'checked' : ''} onchange="window.handleMetadataChange(event)" class="form-checkbox h-4.5 w-4.5 text-emerald-600 rounded border-slate-300 dark:border-slate-700 focus:ring-emerald-500">
-                            <span class="text-sm font-semibold text-slate-800 dark:text-slate-200">Remove Metadata (EXIF)</span>
-                        </label>
-                        <span class="text-xs text-slate-600 dark:text-slate-400 font-medium block ml-7 mt-1">Removes GPS coordinates, device info, and hidden timestamps for total privacy.</span>
+                    <div class="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/60 rounded-lg px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200 font-medium">
+                        🛡️ Metadata (EXIF, GPS coordinates, device info, and timestamps) is automatically stripped during conversion because images are re-encoded in your browser.
                     </div>
                 </div>
             `;
@@ -657,9 +691,9 @@
                                     ${file.thumbnail ? `<img src="${file.thumbnail}" class="w-full h-full object-cover">` : '<span class="text-xs text-slate-400">N/A</span>'}
                                 </div>
                                 <div class="flex-1 min-w-0">
-                                    <p class="text-sm font-medium text-slate-900 dark:text-white truncate">${file.name}</p>
+                                    <p class="text-sm font-medium text-slate-900 dark:text-white truncate">${escapeHtml(file.name)}</p>
                                     <p class="text-xs text-slate-500">${file.size > 1024 * 1024 ? (file.size / (1024 * 1024)).toFixed(2) + ' MB' : (file.size / 1024).toFixed(1) + ' KB'}</p>
-                                    ${file.errorMessage ? `<p class="text-xs text-red-500 mt-1">${file.errorMessage}</p>` : ''}
+                                    ${file.errorMessage ? `<p class="text-xs text-red-500 mt-1">${escapeHtml(file.errorMessage)}</p>` : ''}
                                 </div>
                                 <div class="text-sm">
                                     ${file.status === 'pending' ? '<span class="text-slate-500">Pending</span>' : 
@@ -815,26 +849,17 @@
                 });
             }
 
-            // Sortable list
+            // Sortable list (destroy previous instance to avoid leaks)
+            if (sortableInstance) {
+                sortableInstance.destroy();
+                sortableInstance = null;
+            }
             const list = document.getElementById('file-list');
-            if (list && !sortableInstance) {
+            if (list) {
                 sortableInstance = new Sortable(list, {
                     animation: 150,
                     handle: '.cursor-move',
                     onEnd: function (evt) {
-                        const itemEl = evt.item;
-                        const newIndex = evt.newIndex;
-                        const oldIndex = evt.oldIndex;
-                        const movedItem = files.splice(oldIndex, 1)[0];
-                        files.splice(newIndex, 0, movedItem);
-                    }
-                });
-            } else if (list && sortableInstance) {
-                sortableInstance = new Sortable(list, {
-                    animation: 150,
-                    handle: '.cursor-move',
-                    onEnd: function (evt) {
-                        const itemEl = evt.item;
                         const newIndex = evt.newIndex;
                         const oldIndex = evt.oldIndex;
                         const movedItem = files.splice(oldIndex, 1)[0];

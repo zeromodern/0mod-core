@@ -4,29 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PDF Merge - 0mod</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
-                    },
-                    colors: {
-                        brand: {
-                            black: '#0f172a',
-                            gray: '#f8fafc',
-                            accent: '#10b981',
-                        }
-                    },
-                    boxShadow: {
-                        'soft': '0 4px 20px -2px rgba(0, 0, 0, 0.05)',
-                    }
-                }
-            }
-        }
-    </script>
     <script src="../shared/vendor/pdf-lib.min.js"></script>
     <script src="../shared/vendor/pdf.min.js"></script>
     <script src="../shared/vendor/sortable.min.js"></script>
@@ -84,6 +61,26 @@
         };
 
         const generateId = () => Math.random().toString(36).substr(2, 9);
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function revokeMergedUrl() {
+            if (state.mergedUrl) {
+                URL.revokeObjectURL(state.mergedUrl);
+                state.mergedUrl = null;
+            }
+        }
+
+        function isPdfFile(f) {
+            return f && (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+        }
 
         // Configure PDF.js worker
         function initPdfJs() {
@@ -143,6 +140,10 @@
         }
 
         function initSortable() {
+            if (state.sortableInstance) {
+                state.sortableInstance.destroy();
+                state.sortableInstance = null;
+            }
             const list = document.getElementById('file-list');
             if (list) {
                 state.sortableInstance = new Sortable(list, {
@@ -155,7 +156,7 @@
                         const movedItem = state.files.splice(oldIndex, 1)[0];
                         state.files.splice(newIndex, 0, movedItem);
                         
-                        state.mergedUrl = null;
+                        revokeMergedUrl();
                     }
                 });
             }
@@ -176,7 +177,7 @@
                             ${thumbnail ? `<img src="${thumbnail}" class="w-full h-full object-cover" />` : `<span class="text-[10px] font-bold text-slate-400">PDF</span>`}
                         </div>
                         <div class="flex flex-col overflow-hidden">
-                            <span class="truncate text-sm font-semibold text-slate-700 dark:text-slate-200">${file.name}</span>
+                            <span class="truncate text-sm font-semibold text-slate-700 dark:text-slate-200">${escapeHtml(file.name)}</span>
                             <span class="text-xs text-slate-400 font-medium">${(file.size / 1024 / 1024).toFixed(2)} MB</span>
                         </div>
                     </div>
@@ -197,7 +198,8 @@
                 dropzone.onclick = () => input.click();
                 
                 input.onchange = async (e) => {
-                    const newFiles = Array.from(e.target.files).filter(f => f.type === 'application/pdf');
+                    const newFiles = Array.from(e.target.files).filter(isPdfFile);
+                    e.target.value = '';
                     await handleNewFiles(newFiles);
                 };
 
@@ -213,7 +215,7 @@
                 dropzone.ondrop = async (e) => {
                     e.preventDefault();
                     dropzone.classList.remove('border-emerald-500', 'bg-emerald-50', 'dark:bg-emerald-900/20');
-                    const newFiles = Array.from(e.dataTransfer.files).filter(f => f.type === 'application/pdf');
+                    const newFiles = Array.from(e.dataTransfer.files).filter(isPdfFile);
                     await handleNewFiles(newFiles);
                 };
             }
@@ -222,7 +224,7 @@
         async function handleNewFiles(newFiles) {
             const fileObjects = newFiles.map(file => ({ id: generateId(), file, thumbnail: null }));
             state.files = [...state.files, ...fileObjects];
-            state.mergedUrl = null;
+            revokeMergedUrl();
             if (state.files.length > 0 && (!state.outputFilename || state.outputFilename === 'merged')) {
                 state.outputFilename = state.files[0].file.name.split('.').slice(0, -1).join('.') + '-merged';
             }
@@ -265,7 +267,7 @@
             if (index === -1) return;
 
             state.files.splice(index, 1);
-            state.mergedUrl = null;
+            revokeMergedUrl();
             if (state.files.length > 0 && index === 0) {
                 state.outputFilename = state.files[0].file.name.split('.').slice(0, -1).join('.') + '-merged';
             }
@@ -275,7 +277,7 @@
         window.clearFiles = () => {
             if (confirm('Clear all selected files?')) {
                 state.files = [];
-                state.mergedUrl = null;
+                revokeMergedUrl();
                 state.outputFilename = '';
                 render();
             }
@@ -287,7 +289,7 @@
 
             state.isProcessing = true;
             state.error = null;
-            state.mergedUrl = null;
+            revokeMergedUrl();
             render();
 
             try {
@@ -315,6 +317,7 @@
 
         window.handleDownload = () => {
             if (!state.mergedUrl) return;
+            if (window.track0modToolUsage) window.track0modToolUsage();
             const a = document.createElement('a');
             a.href = state.mergedUrl;
             a.download = `${state.outputFilename}.pdf`;

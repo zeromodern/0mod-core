@@ -69,6 +69,28 @@ export const runFunctionalTest = async (page) => {
       expect(alertText).toContain('Unexpected token');
     });
 
+    await runner.runTest('xss escaping in table headers and cells', async (page, helper, reporter) => {
+      await page.goto('/json-to-csv/');
+
+      let dialogTriggered = false;
+      page.on('dialog', async (d) => {
+        dialogTriggered = true;
+        await d.dismiss();
+      });
+
+      const xssPayload = '[{"<img src=x onerror=alert(1)>": "<script>alert(2)</script><b>safe</b>"}]';
+      await page.locator('#json-input').fill(xssPayload);
+      await page.getByRole('button', { name: 'Convert to CSV' }).click();
+
+      const table = page.locator('table');
+      await expect(table).toBeVisible();
+      expect(dialogTriggered).toBe(false);
+      await expect(table.locator('img')).toHaveCount(0);
+      await expect(table.locator('script')).toHaveCount(0);
+      await expect(table.locator('th')).toContainText('<img src=x onerror=alert(1)>');
+      await expect(table.locator('td')).toContainText('<script>alert(2)</script><b>safe</b>');
+    });
+
 
   } catch (error) {
     console.error('Test suite failed:', error);
